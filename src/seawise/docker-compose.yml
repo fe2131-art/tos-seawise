@@ -1,0 +1,150 @@
+# ============================================================
+# Seawise 1.0.13 for TOS 7 (#1076)
+# - Upstream: https://github.com/seawise-io/seawise-client
+#   (MIT, see upstream-LICENSE.txt; gh API agrees,
+#   LICENSE text itself settles it).
+#   Image definition is the upstream repo itself (Dockerfile
+#   at the repo root, v1.0.13 tag; the upstream compose file
+#   is a --network host setup -- this package does NOT use
+#   it: host network is prohibited, so this package runs in
+#   bridge mode with 19691:8082).
+# - Image: seawiseinc/seawise-client:1.0.13 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-24: amd64
+#   14,801,567 B
+#   sha256:6fb3df95010b411285d88ace043d8f7055edbeb294645a9230d39bb53a937cc9,
+#   arm64 15,152,540 B
+#   sha256:5314318cc3d12afd74c28f24d35db9e6c18130b37b765f5f33ae8138797f8c77;
+#   manifest index sha256:5270f356b9202baf3b63a58067892464f9d4288572aa61c376f3a80fe04581ee.
+#   The version tag 1.0.13 is pinned; latest is prohibited.
+#   The image is the official mirror: the Hub description
+#   links seawise.io and github.com/seawise-io/seawise-client,
+#   and the image labels carry source
+#   https://github.com/seawise-io/seawise-client, revision
+#   42dae0c6a66c2f9d78757aade689ba970ff12aa0 and version 1.0.13.
+#   No 2.x Hub tag exists (Hub tags are latest/1/1.0/1.0.13
+#   only); GHCR 2.0.2 cannot be used (Docker Hub only).
+# - License: MIT (LICENSE, 1,067 B,
+#   sha256 2b4c8cd8f48e17afeae74a37e7ae6206e285bacb4606b2c171436b212353c9b4;
+#   Copyright (c) 2025 Seawise.io). The tunnel bundles FRP
+#   0.68.1 (Apache 2.0, license shipped inside the image at
+#   /app/licenses/frp-LICENSE; disclosed in the .lang).
+# - Single container, one published port: Web UI on 8082
+#   inside, 19691 on the NAS (the x-app-meta web port).
+#   Plain HTTP, no TLS. State lives only in /config
+#   (machine.json, account.json, password.hash, all mode
+#   0600). No external DB or service besides the Seawise.io
+#   account (free plan, no card) the tunnel needs.
+# - Non-root: the image has no USER declaration (image
+#   default is root), so the compose file sets user
+#   "1000:1000". The stock entrypoint (/app/entrypoint.sh)
+#   NEEDS root (deluser/addgroup/adduser/chown/su-exec, and
+#   it refuses PUID=0 outright), so it is BYPASSED:
+#   entrypoint ["/app/seawise-client"] runs the stock binary
+#   directly as uid 1000. The binary itself does no chown,
+#   creates no users and writes only under /config (verified
+#   from the v1.0.13 source: main.go, server.go, paths.go,
+#   config.go, frp.go). Port 8082 is non-privileged. The
+#   D18 residual risk (review lab creating appdata root-owned,
+#   so /config is not writable for uid 1000) is the same shape
+#   as loglook #1073 -- the process exits 1 at startup while
+#   seeding machine.json, and the package relies on the TOS
+#   installer's chown (Loki #107 precedent). See
+#   research/terramaster-apps-1076.md section 4.
+# - Auth (S4): there are NO fixed default credentials.
+#   First run shows the password setup in the Web UI, which
+#   must happen WITHIN 5 MINUTES of the container starting
+#   (POST /api/auth/set-password; bcrypt cost 12, hash in
+#   /config/password.hash). After the window, setup returns
+#   403 "Setup timed out... Restart the client" but the UI
+#   stays reachable; a restart re-opens the window. Pairing
+#   to a Seawise.io account is done in the Web UI with a code
+#   (no auth key to supply) and is skippable: apps can be
+#   added locally before pairing (local-only, batch-registered
+#   on pairing). LAN-only use; put an authenticated reverse
+#   proxy in front before exposing it beyond your LAN.
+#   Disclosed in all 26 langs.
+# - Telemetry (C8): none (no Sentry/PostHog/analytics in the
+#   source; go.mod has only cobra/crypto/pflag/mousetrap).
+#   Outbound calls are: api.seawise.io (30s heartbeat:
+#   tunnel state, app count, version, connection_id; app
+#   up/down reports; offline notice on shutdown), the FRP
+#   tunnel server (*.seawise.dev:7000, token/server_id/
+#   connection_id + per-app name/subdomain/local IP+port;
+#   tunnel login includes FRP version, OS, CPU, hostname),
+#   api.github.com for the update check (paired only, every
+#   24h, silent on failure), and DNS for configured app
+#   hostnames. It never sends app content/files, logs, the
+#   Web UI password, or anything about apps not added, and it
+#   never scans the network.
+# - Same-machine apps CANNOT be added as localhost in bridge
+#   mode (upstream frp.go documents this: localhost resolves
+#   to the client container itself). Add them by the NAS LAN
+#   IP (e.g. 192.168.1.x:port) or another LAN device's IP.
+#   extra_hosts (host.docker.internal:host-gateway) is NOT
+#   added in this draft (TOS installer support unconfirmed;
+#   the live-container check decides).
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays as it is (the app writes nothing there).
+# - Healthcheck: the image ships a HEALTHCHECK (busybox wget
+#   probing its own /healthz over loopback: 30s/5s/10s).
+#   The compose healthcheck repeats the same probe with the
+#   same values, EXCEPT it uses 127.0.0.1, not localhost:
+#   busybox wget resolves localhost to ::1 first and never
+#   falls back, so the localhost form fails with Connection
+#   refused while the server (bound to 0.0.0.0, IPv4 only)
+#   is up -- measured in chroot (wave214 debug 2) and the
+#   127.0.0.1 form exits 0. The image's own localhost
+#   HEALTHCHECK has the same latent defect upstream; the
+#   compose probe overrides it. No exemption is needed:
+#   busybox wget itself is the probe tool. /readyz is NOT
+#   used (503 while unpaired).
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: seawiseinc/seawise-client:1.0.13
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/config
+    ports:
+      - "19691:8082"
+    # The stock entrypoint (/app/entrypoint.sh) needs root
+    # (deluser/addgroup/adduser/chown/su-exec) and refuses
+    # PUID=0, so it is bypassed: the stock binary runs
+    # directly as uid 1000. With no args the binary reads
+    # SEAWISE_PORT (default 8082) and serves the Web UI
+    # (main.go no-arg path). The binary does no chown, creates
+    # no users and writes only under /config (see the header
+    # comment); the D18 residual risk is documented in
+    # research/terramaster-apps-1076.md section 4 (the process
+    # exits 1 at startup while seeding machine.json when
+    # /config is not writable, and the package relies on the
+    # TOS installer's chown, Loki #107 precedent).
+    entrypoint: ["/app/seawise-client"]
+    # Healthcheck: same probe as the image's built-in
+    # HEALTHCHECK (busybox wget calling /healthz over
+    # loopback, 30s/5s/10s) -- except 127.0.0.1, not
+    # localhost: busybox wget resolves localhost to ::1
+    # first and never falls back, so the localhost form
+    # fails while the server is up (wave214 debug 2).
+    # /healthz needs no auth and returns
+    # {"status": "ok", "version": "v1.0.13"} even while
+    # unpaired. No exemption is needed: busybox wget itself
+    # is the probe tool. /readyz is NOT used (503 while
+    # unpaired, so it would report a healthy install as down).
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q \"http://127.0.0.1:8082/healthz\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+x-app-meta:
+  web:
+    port: 19691
+    protocol: http
